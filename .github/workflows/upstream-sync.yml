@@ -1,0 +1,31 @@
+name: Upstream Branch Sync
+
+on:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-branch-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Mirror upstream branches
+    runs-on: ubuntu-latest
+    if: ${{ github.event.repository.fork }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Fetch and mirror all upstream branches
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/krishna3163/OmniShizuku.git
+          git fetch --prune upstream '+refs/heads/*:refs/remotes/upstream/*'
+          git push --force --prune origin 'refs/remotes/upstream/*:refs/heads/*'
