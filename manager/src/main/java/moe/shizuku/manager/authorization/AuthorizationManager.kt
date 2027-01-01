@@ -85,9 +85,14 @@ object AuthorizationManager {
             }
             for (pi in allPackages) {
                 if (pi.packageName in exclude || BuildConfig.APPLICATION_ID == pi.packageName) continue
-                if (pi.applicationInfo?.metaData?.getBoolean("moe.shizuku.client.V3_SUPPORT") != true) continue
-                if (pi.requestedPermissions?.contains(Manifest.permission.API_V23) != true
-                    && pi.requestedPermissions?.contains(ShizukuProvider.PERMISSION) != true
+                val metaData = pi.applicationInfo?.metaData
+                val v3Support = metaData?.getBoolean("moe.shizuku.client.V3_SUPPORT") == true
+                    || metaData?.getBoolean("af.shizuku.client.V3_SUPPORT") == true
+                if (!v3Support) continue
+                val requested = pi.requestedPermissions
+                if (requested?.contains(Manifest.permission.API_V23) != true
+                    && requested?.contains(ShizukuProvider.PERMISSION) != true
+                    && requested?.contains(ShizukuProvider.PERMISSION_PLUS) != true
                 ) continue
 
                 packages.add(pi)
@@ -118,7 +123,14 @@ object AuthorizationManager {
         if (!safePingBinder()) return false
         return try {
             if (Shizuku.isPreV11()) {
-                ShizukuSystemApis.checkPermission(ShizukuProvider.PERMISSION, packageName, uid / 100000) == PackageManager.PERMISSION_GRANTED
+                val userId = uid / 100000
+                listOf(Manifest.permission.API_V23, ShizukuProvider.PERMISSION, ShizukuProvider.PERMISSION_PLUS)
+                    .distinct()
+                    .any { perm ->
+                        runCatching {
+                            ShizukuSystemApis.checkPermission(perm, packageName, userId) == PackageManager.PERMISSION_GRANTED
+                        }.getOrDefault(false)
+                    }
             } else {
                 (Shizuku.getFlagsForUid(uid, MASK_PERMISSION) and FLAG_ALLOWED) == FLAG_ALLOWED
             }
@@ -139,7 +151,12 @@ object AuthorizationManager {
         if (!safePingBinder()) return false
         return try {
             if (Shizuku.isPreV11()) {
-                ShizukuSystemApis.grantRuntimePermission(packageName, ShizukuProvider.PERMISSION, uid / 100000)
+                val userId = uid / 100000
+                listOf(Manifest.permission.API_V23, ShizukuProvider.PERMISSION, ShizukuProvider.PERMISSION_PLUS)
+                    .distinct()
+                    .forEach { perm ->
+                        runCatching { ShizukuSystemApis.grantRuntimePermission(packageName, perm, userId) }
+                    }
             } else {
                 Shizuku.updateFlagsForUid(uid, MASK_PERMISSION, FLAG_ALLOWED)
             }
@@ -161,7 +178,12 @@ object AuthorizationManager {
         if (!safePingBinder()) return false
         return try {
             if (Shizuku.isPreV11()) {
-                ShizukuSystemApis.revokeRuntimePermission(packageName, ShizukuProvider.PERMISSION, uid / 100000)
+                val userId = uid / 100000
+                listOf(Manifest.permission.API_V23, ShizukuProvider.PERMISSION, ShizukuProvider.PERMISSION_PLUS)
+                    .distinct()
+                    .forEach { perm ->
+                        runCatching { ShizukuSystemApis.revokeRuntimePermission(packageName, perm, userId) }
+                    }
             } else {
                 Shizuku.updateFlagsForUid(uid, MASK_PERMISSION, 0)
             }

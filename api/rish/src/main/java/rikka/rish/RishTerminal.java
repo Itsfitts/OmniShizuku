@@ -156,7 +156,13 @@ public class RishTerminal {
         try {
             exitCode = requestExitCode();
         } catch (Throwable e) {
-            Log.w(TAG, Log.getStackTraceString(e));
+            // Surface failures on stderr too so a host/binder death mid-command is visible
+            // from an interactive rish session instead of looking like silent success.
+            String trace = Log.getStackTraceString(e);
+            Log.w(TAG, trace);
+            System.err.println("rish: failed to read exit code: " + e.getClass().getName() +
+                    (e.getMessage() != null ? ": " + e.getMessage() : ""));
+            System.err.flush();
             exitCode = -1;
         }
         return exitCode;

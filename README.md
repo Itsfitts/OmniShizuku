@@ -257,6 +257,7 @@ Built-in support for local audio recording and optional call-state auto-recordin
 | **Wireless ADB / TCP Mode** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Root Support** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Dhizuku Support** | ✅ | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| **ShizukuPlus-API & Dual Client Compat** | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ |
 | **Autostart** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Module System** | ✅ | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ |
 | **Labs Advanced Tools (60 Tools)** | ✅ | ❌ | Partial | Partial | Partial | ❌ | Partial |
@@ -494,6 +495,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules, [MCP Agent Fixer 
 - **[RikkaApps/Shizuku](https://github.com/RikkaApps/Shizuku)** - The original project that made all of this possible (Apache-2.0, `api/` MIT). Huge thanks to Rikka and all contributors.
 - **[thedjchi/Shizuku](https://github.com/thedjchi/Shizuku)** & **[rushiranpise/Shizuku-Next](https://github.com/rushiranpise/Shizuku-Next)** - Upstream Shizuku fork enhancements and Android compatibility (Apache-2.0).
 - **[HmnDev-Tech/shevery](https://github.com/HmnDev-Tech/shevery)** - Upstream base fork architecture, Compose UI foundations, and module system (Apache-2.0).
+- **[thejaustin/ShizukuPlus-API](https://github.com/thejaustin/ShizukuPlus-API)** - Merged `ShizukuPlusAPI` client wrapper, Plus AIDL extensions, dual `BinderContainer` provider compatibility, and client/server-shared reliability fixes (`13.2.0-plus`, MIT).
 - **[Dhizuku](https://github.com/iamr0s/Dhizuku)** - Device Owner architecture and API sharing integration (GPL-3.0).
 
 ### Communities & Inspirations

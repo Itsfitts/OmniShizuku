@@ -83,7 +83,10 @@ Used by the `rish` / shell path (`ShellBinderRequestHandler`, `ShizukuReceiverSt
 
 ### Binder delivery
 
-- `moe.shizuku.api.action.BINDER_RECEIVED` (broadcast by `ShizukuProvider`, extra `moe.shizuku.privileged.api.intent.extra.BINDER`) — how API clients receive the binder. Permission `moe.shizuku.manager.permission.API_V23`.
+`ShizukuProvider` and `ShizukuManagerProvider` support dual Shizuku and Shizuku+ binder delivery:
+
+- **Standard Shizuku**: broadcast `moe.shizuku.api.action.BINDER_RECEIVED`, permission `moe.shizuku.manager.permission.API_V23`, extra `moe.shizuku.privileged.api.intent.extra.BINDER` (`moe.shizuku.api.BinderContainer`).
+- **Shizuku+**: broadcast `af.shizuku.api.action.BINDER_RECEIVED`, permission `af.shizuku.plus.permission.API_V23`, extras `af.shizuku.plus.api.intent.extra.BINDER` (`af.shizuku.api.BinderContainer`), `rikka.shizuku.intent.extra.BINDER` (`rikka.shizuku.BinderContainer`), and raw `"binder"` extra (`Bundle.putBinder`).
 
 ### Accessibility manager shortcut
 

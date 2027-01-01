@@ -2,6 +2,8 @@ package af.shizuku.manager.database
 
 import java.io.OutputStream
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuPlusAPI
+import rikka.shizuku.ShizukuRemoteProcess
 import timber.log.Timber
 
 /** Result of a privileged command run through [ShizukuProcessUtils.runPrivilegedCapture]. */
@@ -56,8 +58,19 @@ object ShizukuProcessUtils {
         if (!Shizuku.pingBinder()) {
             return ShizukuCaptureResult(-1, "", "Shizuku binder not available")
         }
+        if (writeStdin == null) {
+            return try {
+                val result = ShizukuPlusAPI.executeShell(cmd, 0L, joinTimeoutMs, MAX_CAPTURE_BYTES, false)
+                ShizukuCaptureResult(result.exitCode, result.output, result.error)
+            } catch (e: Exception) {
+                Timber.w(e, "runPrivilegedCapture failed")
+                ShizukuCaptureResult(-1, "", e.message ?: e.javaClass.simpleName)
+            }
+        }
+        var process: ShizukuRemoteProcess? = null
         return try {
-            val process = Shizuku.newProcess(cmd, null, null)
+            val activeProcess = Shizuku.newProcess(cmd, null, null)
+            process = activeProcess
             // StringBuffer (not StringBuilder) on purpose: the drain threads append() while the
             // caller thread may read toString() on the join-timeout path below. StringBuffer's
             // per-method synchronization makes that concurrent access safe (a torn read of a
@@ -67,25 +80,21 @@ object ShizukuProcessUtils {
             val err = StringBuffer()
             val outT = Thread {
                 try {
-                    readBounded(process.inputStream, out)
+                    readBounded(activeProcess.inputStream, out)
                 } catch (e: Exception) {
                     Timber.v(e, "runPrivilegedCapture: stdout drain failed")
                 }
             }.also { it.isDaemon = true }
             val errT = Thread {
                 try {
-                    readBounded(process.errorStream, err)
+                    readBounded(activeProcess.errorStream, err)
                 } catch (e: Exception) {
                     Timber.v(e, "runPrivilegedCapture: stderr drain failed")
                 }
             }.also { it.isDaemon = true }
             outT.start(); errT.start()
-            if (writeStdin != null) {
-                writeStdin(process.outputStream)
-            } else {
-                try { process.outputStream.close() } catch (_: Exception) {}
-            }
-            val exitCode = process.waitFor()
+            writeStdin(activeProcess.outputStream)
+            val exitCode = activeProcess.waitFor()
             outT.join(joinTimeoutMs); errT.join(joinTimeoutMs)
             if (outT.isAlive || errT.isAlive) {
                 Timber.w("runPrivilegedCapture: drain thread still running after ${joinTimeoutMs}ms join timeout; output may be truncated")
@@ -94,6 +103,13 @@ object ShizukuProcessUtils {
         } catch (e: Exception) {
             Timber.w(e, "runPrivilegedCapture failed")
             ShizukuCaptureResult(-1, "", e.message ?: e.javaClass.simpleName)
+        } finally {
+            try {
+                if (process != null && process.alive()) {
+                    process.destroy()
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 }

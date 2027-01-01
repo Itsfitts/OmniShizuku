@@ -1,4 +1,14 @@
-# Shizuku-API
+# Shizuku-API / ShizukuPlus-API (OmniShizuku Vendored)
+
+This vendored `api/` tree combines upstream [RikkaApps/Shizuku-API](https://github.com/RikkaApps/Shizuku-API) with enhancements selectively merged from [thejaustin/ShizukuPlus-API](https://github.com/thejaustin/ShizukuPlus-API) (`13.2.0-plus`, commit `784e2935`), while retaining OmniShizuku's security and reliability patches.
+
+## Merged ShizukuPlus-API Enhancements
+
+- **`ShizukuPlusAPI`**: High-level wrapper class providing `executeShell` (including OmniShizuku timeout and bounded-capture overloads), `executeShellDetached`, `Settings`, `PackageManager`, `OverlayManager`, `ActivityManager`, `WindowManager`, `Tasks` (`ITaskManagerPlus`), and related Plus helpers.
+- **Plus AIDL surface**: `ITaskManagerPlus.aidl` plus `IShizukuService` extensions (`= 107..130`) and `IShizukuApplication` log/error callbacks (`dispatchLog`, `dispatchSentryEvent`).
+- **Dual-compatibility `ShizukuProvider`**: Supports both standard Shizuku (`moe.shizuku.*`) and Shizuku+ (`af.shizuku.plus.*`) permissions/metadata, all three `BinderContainer` variants (`moe.shizuku.api`, `af.shizuku.api`, `rikka.shizuku`), and raw `"binder"` extras.
+- **Client/server-shared reliability fixes**: Volatile state fields in `Shizuku`, `isCustomApiEnabled()` (10002) and `Dhizuku.getBinder()` (10003) helpers, null/dead-process safety in `ShizukuRemoteProcess`, dead-binder eviction in `SystemServiceHelper`, `ConcurrentHashMap` & signal-exit fixes in `:rish`, `CopyOnWriteArrayList` + consent-race backoff in `ClientManager`, cached-apps-freezer temp-whitelist & retry backoff in `ClientRecord`/`UserServiceRecord`/`UserServiceManager`, and `Logger.EventDispatcher`.
+- **Preserved OmniShizuku hardening**: `UserServiceManager` input validation (`validateClassName`, `validateProcessNameSuffix`, `validateTag`) and spawn retries, `Service.newProcess` argument checks, `RishTerminal` reply-parcel and daemon watcher fixes, `ShizukuServiceConnection` `CopyOnWriteArraySet`, and standard AIDL transaction-code dispatch (`attachApplication` code 18).
 
 Shizuku API is the API provided by [Shizuku](https://github.com/RikkaApps/Shizuku) and [Sui](https://github.com/RikkaApps/Sui). With Shizuku API, you can call your Java/JNI code with root/shell (ADB) identity.
 

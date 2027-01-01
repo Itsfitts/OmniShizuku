@@ -16,12 +16,15 @@ import androidx.annotation.Nullable;
 import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
 
+import af.shizuku.common.compat.Android17Compat;
 import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuApplication;
 import moe.shizuku.server.IShizukuService;
 import moe.shizuku.server.IShizukuServiceConnection;
-import rikka.hidden.compat.PermissionManagerApis;
 import rikka.rish.RishConfig;
 import rikka.rish.RishService;
 import rikka.shizuku.ShizukuApiConstants;
@@ -133,10 +136,51 @@ public abstract class Service<
         }
     }
 
+    // Identity-keyed (BinderProxy doesn't override equals) and weak, so dead binders drop out.
+    private final Map<IBinder, String> descriptorCache = Collections.synchronizedMap(new WeakHashMap<>());
+
+    /** Cached {@link IBinder#getInterfaceDescriptor()}; saves an IPC round-trip per call after the first. */
+    protected final String descriptorOf(IBinder binder) throws RemoteException {
+        String descriptor = descriptorCache.get(binder);
+        if (descriptor == null) {
+            descriptor = binder.getInterfaceDescriptor();
+            if (descriptor != null) descriptorCache.put(binder, descriptor);
+        }
+        return descriptor;
+    }
+
+    /** Hook for subclasses to control Plus server features (defaults to false for zero overhead). */
+    public boolean checkPlusFeatureEnabled(String key) {
+        return false;
+    }
+
+    /** Hook for subclasses to observe per-app IPC events (activity log). No-op by default. */
+    protected void onClientEvent(String packageName, String action) {
+    }
+
+    /** System Health & Binder Profiler hook. */
+    protected void recordTransactionMetrics(ClientRecord clientRecord, String descriptor, int code, long durationNs) {
+        String pkg = clientRecord != null ? clientRecord.packageName : "unknown";
+        LOGGER.i("PROFILER: pkg=%s desc=%s code=%d latency_ms=%.2f", pkg, descriptor, code, durationNs / 1000000.0f);
+    }
+
+    /** Shadow Binder hook allowing subclasses to intercept system binder calls. */
+    protected boolean handleShadowBinderTransaction(IBinder target, int code, Parcel data, Parcel reply, int flags) {
+        return false;
+    }
+
+    /** Binder Firewall hook checking if a transaction should be blocked. */
+    protected boolean isBinderCallBlocked(int uid, String descriptor, int code) {
+        return false;
+    }
+
     public final void transactRemote(Parcel data, Parcel reply, int flags) throws RemoteException {
         enforceCallingPermission("transactRemote");
 
         IBinder targetBinder = data.readStrongBinder();
+        if (targetBinder == null) {
+            throw new IllegalArgumentException("transactRemote: null target binder");
+        }
         int targetCode = data.readInt();
         int targetFlags;
 
@@ -144,26 +188,55 @@ public abstract class Service<
         int callingPid = Binder.getCallingPid();
         ClientRecord clientRecord = clientManager.findClient(callingUid, callingPid);
 
-        if (clientRecord != null && clientRecord.apiVersion >= 13) {
+        boolean isApi13 = (clientRecord != null && clientRecord.apiVersion >= 13)
+                || (clientRecord == null && flags == 0 && data.dataAvail() >= 4);
+
+        if (isApi13) {
             targetFlags = data.readInt();
         } else {
             targetFlags = flags;
         }
 
-        LOGGER.d("transact: uid=%d, descriptor=%s, code=%d", Binder.getCallingUid(), targetBinder.getInterfaceDescriptor(), targetCode);
+        boolean logging = checkPlusFeatureEnabled("binder_logging");
+        boolean firewall = checkPlusFeatureEnabled("binder_firewall");
+        boolean shadow = checkPlusFeatureEnabled("shadow_binder");
+        boolean profiler = checkPlusFeatureEnabled("binder_profiler");
+        String descriptor = (logging || firewall || shadow || profiler) ? descriptorOf(targetBinder) : null;
+
+        if (logging) {
+            LOGGER.i("AIDL: uid=%d pkg=%s descriptor=%s code=%d",
+                    callingUid, (clientRecord != null ? clientRecord.packageName : "unknown"),
+                    descriptor, targetCode);
+        }
+
+        if (firewall && isBinderCallBlocked(callingUid, descriptor, targetCode)) {
+            LOGGER.w("Firewall: Blocked transaction %s code %d from uid %d", descriptor, targetCode, callingUid);
+            throw new SecurityException("Binder Firewall: Transaction blocked by OmniShizuku policy");
+        }
+
+        if (shadow && handleShadowBinderTransaction(targetBinder, targetCode, data, reply, targetFlags)) {
+            return;
+        }
+
         Parcel newData = Parcel.obtain();
         try {
             newData.appendFrom(data, data.dataPosition(), data.dataAvail());
         } catch (Throwable tr) {
             LOGGER.w(tr, "appendFrom");
+            newData.recycle();
             return;
         }
+
+        long startTime = profiler ? System.nanoTime() : 0L;
+        long id = Binder.clearCallingIdentity();
         try {
-            long id = Binder.clearCallingIdentity();
             targetBinder.transact(targetCode, newData, reply, targetFlags);
-            Binder.restoreCallingIdentity(id);
         } finally {
+            Binder.restoreCallingIdentity(id);
             newData.recycle();
+            if (profiler) {
+                recordTransactionMetrics(clientRecord, descriptor, targetCode, System.nanoTime() - startTime);
+            }
         }
     }
 
@@ -182,7 +255,7 @@ public abstract class Service<
     @Override
     public final int checkPermission(String permission) throws RemoteException {
         enforceCallingPermission("checkPermission");
-        return PermissionManagerApis.checkPermission(permission, Os.getuid());
+        return Android17Compat.checkPermission(permission, Os.getuid());
     }
 
     @Override
@@ -239,6 +312,9 @@ public abstract class Service<
         } else {
             callingApiVersion = clientRecord.apiVersion;
         }
+        if (clientRecord != null) {
+            onClientEvent(clientRecord.packageName, "Bound user service");
+        }
         return userServiceManager.addUserService(conn, options, callingApiVersion);
     }
 
@@ -258,7 +334,13 @@ public abstract class Service<
             return true;
         }
 
-        return clientManager.requireClient(callingUid, callingPid).allowed;
+        ClientRecord clientRecord = clientManager.findClient(callingUid, callingPid);
+        if (clientRecord != null) {
+            return clientRecord.allowed;
+        }
+
+        ConfigPackageEntry entry = configManager.find(callingUid);
+        return entry != null && entry.isAllowed();
     }
 
     @Override
@@ -274,6 +356,7 @@ public abstract class Service<
         }
 
         ClientRecord clientRecord = clientManager.requireClient(callingUid, callingPid);
+        onClientEvent(clientRecord.packageName, "Requested permission");
 
         if (clientRecord.allowed) {
             clientRecord.dispatchRequestPermissionResult(requestCode, true);
@@ -301,14 +384,11 @@ public abstract class Service<
             return true;
         }
 
-        clientManager.requireClient(callingUid, callingPid);
-
         ConfigPackageEntry entry = configManager.find(callingUid);
         return entry != null && entry.isDenied();
     }
 
-    @Override
-    public final IRemoteProcess newProcess(String[] cmd, String[] env, String dir) {
+    protected IRemoteProcess newProcessInternal(String[] cmd, String[] env, String dir) {
         enforceCallingPermission("newProcess");
 
         if (cmd == null || cmd.length == 0) {
@@ -330,13 +410,83 @@ public abstract class Service<
             // Core newProcess API; calling permission and cmd arguments are validated above.
             process = Runtime.getRuntime().exec(cmd, env, dir != null ? new File(dir) : null); // mobsf-ignore: command_injection
         } catch (IOException e) {
-            throw new IllegalStateException(e.getMessage());
+            LOGGER.w("newProcess: exec failed for %s: %s", Arrays.toString(cmd), e.getMessage());
+            return new FailedProcess(e.getMessage());
+        }
+
+        boolean detached = false;
+        if (env != null) {
+            for (String e : env) {
+                if ("SHIZUKU_DETACHED=1".equals(e) || "SHIZUKU_DETACH=1".equals(e)) {
+                    detached = true;
+                    break;
+                }
+            }
+        }
+        if (!detached && cmd.length > 0) {
+            if ("nohup".equals(cmd[0]) || "setsid".equals(cmd[0])) {
+                detached = true;
+            }
         }
 
         ClientRecord clientRecord = clientManager.findClient(Binder.getCallingUid(), Binder.getCallingPid());
-        IBinder token = clientRecord != null ? clientRecord.client.asBinder() : null;
+        IBinder token = (detached || clientRecord == null) ? null : clientRecord.client.asBinder();
 
         return new RemoteProcessHolder(process, token);
+    }
+
+    @Override
+    public IRemoteProcess newProcess(String[] cmd, String[] env, String dir) {
+        return newProcessInternal(cmd, env, dir);
+    }
+
+    private static final class FailedProcess extends IRemoteProcess.Stub {
+        private final byte[] errorBytes;
+
+        FailedProcess(String errorMessage) {
+            String msg = errorMessage != null ? errorMessage : "exec failed";
+            this.errorBytes = msg.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public android.os.ParcelFileDescriptor getOutputStream() {
+            try {
+                return android.os.ParcelFileDescriptor.open(
+                        new File("/dev/null"), android.os.ParcelFileDescriptor.MODE_WRITE_ONLY);
+            } catch (IOException e) {
+                return null;
+            }
+        }
+
+        @Override
+        public android.os.ParcelFileDescriptor getInputStream() {
+            try {
+                return android.os.ParcelFileDescriptor.open(
+                        new File("/dev/null"), android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+            } catch (IOException e) {
+                return null;
+            }
+        }
+
+        @Override
+        public android.os.ParcelFileDescriptor getErrorStream() {
+            try {
+                android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+                try (java.io.OutputStream out =
+                             new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+                    out.write(errorBytes);
+                }
+                return pipe[0];
+            } catch (IOException e) {
+                return null;
+            }
+        }
+
+        @Override public int waitFor() { return 1; }
+        @Override public int exitValue() { return 1; }
+        @Override public void destroy() {}
+        @Override public boolean alive() { return false; }
+        @Override public boolean waitForTimeout(long timeout, String unitName) { return true; }
     }
 
     @CallSuper
@@ -356,9 +506,27 @@ public abstract class Service<
             attachApplication(IShizukuApplication.Stub.asInterface(binder), args);
             reply.writeNoException();
             return true;
-        } else if (rishService.onTransact(code, data, reply, flags)) {
+        } else if (code == 17 /* compat: shifted attachApplicationV13 from ShizukuPlus-API clients */) {
+            data.setDataPosition(0);
+            boolean isShizuku = false;
+            try {
+                data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
+                isShizuku = true;
+            } catch (SecurityException ignored) {
+            }
+            if (isShizuku && data.dataAvail() > 0) {
+                IBinder binder = data.readStrongBinder();
+                Bundle args = data.readInt() != 0 ? Bundle.CREATOR.createFromParcel(data) : null;
+                attachApplication(IShizukuApplication.Stub.asInterface(binder), args);
+                reply.writeNoException();
+                return true;
+            }
+            data.setDataPosition(0);
+        }
+        if (rishService.onTransact(code, data, reply, flags)) {
             return true;
         }
+        data.setDataPosition(0);
         return super.onTransact(code, data, reply, flags);
     }
 }

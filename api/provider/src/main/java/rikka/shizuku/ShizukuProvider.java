@@ -71,12 +71,18 @@ public class ShizukuProvider extends ContentProvider {
     public static final String METHOD_GET_BINDER = "getBinder";
 
     public static final String ACTION_BINDER_RECEIVED = "moe.shizuku.api.action.BINDER_RECEIVED";
+    public static final String ACTION_BINDER_RECEIVED_PLUS = "af.shizuku.api.action.BINDER_RECEIVED";
 
     private static final String EXTRA_BINDER = "moe.shizuku.privileged.api.intent.extra.BINDER";
+    public static final String EXTRA_BINDER_PLUS = "af.shizuku.plus.api.intent.extra.BINDER";
+    public static final String EXTRA_BINDER_RIKKA = "rikka.shizuku.intent.extra.BINDER";
+    public static final String EXTRA_BINDER_RAW = "binder";
 
     public static final String PERMISSION = "moe.shizuku.manager.permission.API_V23";
+    public static final String PERMISSION_PLUS = "af.shizuku.plus.permission.API_V23";
 
     public static final String MANAGER_APPLICATION_ID = "moe.shizuku.privileged.api";
+    public static final String MANAGER_APPLICATION_ID_PLUS = "af.shizuku.plus.api";
 
     private static boolean enableMultiProcess = false;
 
@@ -110,6 +116,68 @@ public class ShizukuProvider extends ContentProvider {
     private static BroadcastReceiver receiver;
 
     /**
+     * Extract an {@link IBinder} from a provider {@link Bundle}, supporting raw binders and
+     * all {@code BinderContainer} variants ({@code moe.shizuku.api}, {@code af.shizuku.api},
+     * and {@code rikka.shizuku}).
+     */
+    @Nullable
+    public static IBinder extractBinder(@Nullable Bundle extras) {
+        if (extras == null) {
+            return null;
+        }
+
+        IBinder binder = null;
+        try {
+            binder = extras.getBinder(EXTRA_BINDER_RAW);
+        } catch (Throwable ignored) {
+        }
+        if (binder != null) {
+            return binder;
+        }
+
+        try {
+            extras.setClassLoader(BinderContainer.class.getClassLoader());
+        } catch (Throwable ignored) {
+        }
+
+        String[] keys = new String[]{EXTRA_BINDER, EXTRA_BINDER_PLUS, EXTRA_BINDER_RIKKA};
+        for (String key : keys) {
+            Object container = null;
+            try {
+                container = extras.getParcelable(key);
+            } catch (Throwable ignored) {
+            }
+            if (container == null) {
+                continue;
+            }
+            if (container instanceof IBinder) {
+                return (IBinder) container;
+            }
+            if (container instanceof BinderContainer) {
+                binder = ((BinderContainer) container).binder;
+            } else if (container instanceof af.shizuku.api.BinderContainer) {
+                binder = ((af.shizuku.api.BinderContainer) container).binder;
+            } else if (container instanceof rikka.shizuku.BinderContainer) {
+                binder = ((rikka.shizuku.BinderContainer) container).binder;
+            } else {
+                try {
+                    java.lang.reflect.Field field = container.getClass().getField("binder");
+                    Object value = field.get(container);
+                    if (value instanceof IBinder) {
+                        binder = (IBinder) value;
+                    }
+                } catch (Throwable tr) {
+                    Log.w(TAG, "Failed to get binder from container for key " + key, tr);
+                }
+            }
+            if (binder != null) {
+                return binder;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Require binder for non-provider process, should have {@link #enableMultiProcessSupport(boolean)} called first.
      *
      * @param context Context
@@ -125,18 +193,20 @@ public class ShizukuProvider extends ContentProvider {
             receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
-                    BinderContainer container = intent.getParcelableExtra(EXTRA_BINDER);
-                    if (container != null && container.binder != null) {
+                    IBinder binder = extractBinder(intent != null ? intent.getExtras() : null);
+                    if (binder != null) {
                         Log.i(TAG, "binder received from broadcast");
-                        Shizuku.onBinderReceived(container.binder, context.getPackageName());
+                        Shizuku.onBinderReceived(binder, context.getPackageName());
                     }
                 }
             };
 
+            IntentFilter filter = new IntentFilter(ACTION_BINDER_RECEIVED);
+            filter.addAction(ACTION_BINDER_RECEIVED_PLUS);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.getApplicationContext().registerReceiver(receiver, new IntentFilter(ACTION_BINDER_RECEIVED), Context.RECEIVER_NOT_EXPORTED);
+                context.getApplicationContext().registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
             } else {
-                context.getApplicationContext().registerReceiver(receiver, new IntentFilter(ACTION_BINDER_RECEIVED));
+                context.getApplicationContext().registerReceiver(receiver, filter);
             }
         }
 
@@ -148,14 +218,10 @@ public class ShizukuProvider extends ContentProvider {
             reply = null;
         }
 
-        if (reply != null) {
-            reply.setClassLoader(BinderContainer.class.getClassLoader());
-
-            BinderContainer container = reply.getParcelable(EXTRA_BINDER);
-            if (container != null && container.binder != null) {
-                Log.i(TAG, "Binder received from other process");
-                Shizuku.onBinderReceived(container.binder, context.getPackageName());
-            }
+        IBinder binder = extractBinder(reply);
+        if (binder != null) {
+            Log.i(TAG, "Binder received from other process");
+            Shizuku.onBinderReceived(binder, context.getPackageName());
         }
     }
 
@@ -217,19 +283,29 @@ public class ShizukuProvider extends ContentProvider {
             return;
         }
 
-        BinderContainer container = extras.getParcelable(EXTRA_BINDER);
-        if (container != null && container.binder != null) {
+        IBinder binder = extractBinder(extras);
+        if (binder != null && binder.pingBinder()) {
             Log.d(TAG, "binder received");
 
-            Shizuku.onBinderReceived(container.binder, getContext().getPackageName());
+            Shizuku.onBinderReceived(binder, getContext().getPackageName());
 
             if (enableMultiProcess) {
                 Log.d(TAG, "broadcast binder");
 
-                Intent intent = new Intent(ACTION_BINDER_RECEIVED)
-                        .putExtra(EXTRA_BINDER, container)
-                        .setPackage(getContext().getPackageName());
-                getContext().sendBroadcast(intent);
+                // Bundle.putBinder is public API (API 18+); Intent.putExtra(String, IBinder)
+                // is hidden — use putExtras(bundle) to carry the raw binder instead.
+                Bundle rawBinder = new Bundle();
+                rawBinder.putBinder(EXTRA_BINDER_RAW, binder);
+                String packageName = getContext().getPackageName();
+                for (String action : new String[]{ACTION_BINDER_RECEIVED, ACTION_BINDER_RECEIVED_PLUS}) {
+                    Intent intent = new Intent(action)
+                            .putExtra(EXTRA_BINDER, new BinderContainer(binder))
+                            .putExtra(EXTRA_BINDER_PLUS, new af.shizuku.api.BinderContainer(binder))
+                            .putExtra(EXTRA_BINDER_RIKKA, new rikka.shizuku.BinderContainer(binder))
+                            .putExtras(rawBinder)
+                            .setPackage(packageName);
+                    getContext().sendBroadcast(intent);
+                }
             }
         }
     }
@@ -241,6 +317,9 @@ public class ShizukuProvider extends ContentProvider {
             return false;
 
         reply.putParcelable(EXTRA_BINDER, new BinderContainer(binder));
+        reply.putParcelable(EXTRA_BINDER_PLUS, new af.shizuku.api.BinderContainer(binder));
+        reply.putParcelable(EXTRA_BINDER_RIKKA, new rikka.shizuku.BinderContainer(binder));
+        reply.putBinder(EXTRA_BINDER_RAW, binder);
         return true;
     }
 

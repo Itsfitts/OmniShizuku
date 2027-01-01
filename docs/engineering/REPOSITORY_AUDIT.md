@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | Root Build | `build.gradle`, `settings.gradle`, `gradle.properties`, `signing.gradle` | Java 21, AGP `9.5.0-rc01`, Kotlin `2.4.21`, `minSdk 26`, `targetSdk 37`, `compileSdk 37.1` | Security resolution strategy forces patched BouncyCastle, Netty, Guava, `org.json` |
 | Manager App | `manager/` | 583 Kotlin + 44 Java files | Compose Material 3 Expressive UI, Shizuku/ADB/Root/Dhizuku backends, Modules, Labs, Dolphy, Diagnostics |
-| Upstream API Submodule | `api/` (`RikkaApps/Shizuku-API`) | `:aidl`, `:rish`, `:shared`, `:api`, `:provider`, `:server-shared` | Git submodule |
+| Vendored API Modules | `api/` (`RikkaApps/Shizuku-API` + `thejaustin/ShizukuPlus-API` `13.2.0-plus`) | `:aidl`, `:rish`, `:shared`, `:api`, `:provider`, `:server-shared` | Vendored in-repo with OmniShizuku security patches & dual-compat provider |
 | Common Utilities | `common/` | 13 Java files + 2 unit test files | Shared environment & OS utilities |
 | Database Layer | `database/` | 18 Kotlin files + 2 unit test files | Room DAOs (`ActivityLogDao`, `AppContextManager`) |
 | Privileged Server | `server/` | 4 Kotlin + 8 Java files + 1 unit test file | Shizuku server binder & `ShizukuConfigManager` |

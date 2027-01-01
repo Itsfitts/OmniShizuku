@@ -36,16 +36,45 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
+import af.shizuku.server.IAIAutomationBridge;
+import af.shizuku.server.IAICorePlus;
+import af.shizuku.server.IActivityManagerPlus;
+import af.shizuku.server.IApkPatcher;
+import af.shizuku.server.IAppInspector;
+import af.shizuku.server.IBackupRestorePlus;
+import af.shizuku.server.IContinuityBridge;
+import af.shizuku.server.IDeviceControlPlus;
+import af.shizuku.server.IDisplayTunerPlus;
+import af.shizuku.server.INetworkGovernorPlus;
+import af.shizuku.server.IOverlayManagerPlus;
+import af.shizuku.server.IPackageGovernorPlus;
+import af.shizuku.server.IPrivilegedDataSource;
+import af.shizuku.server.IStatusBarGovernorPlus;
+import af.shizuku.server.IStorageProxy;
+import af.shizuku.server.ITaskManagerPlus;
+import af.shizuku.server.IVirtualMachineManager;
+import af.shizuku.server.IWindowManagerPlus;
 import kotlin.collections.ArraysKt;
 import moe.shizuku.api.BinderContainer;
 import moe.shizuku.common.util.BuildUtils;
 import moe.shizuku.common.util.InstalledPackagesCompat;
 import moe.shizuku.common.util.OsUtils;
+import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuApplication;
+import org.json.JSONObject;
 import rikka.hidden.compat.ActivityManagerApis;
 import rikka.hidden.compat.DeviceIdleControllerApis;
 import rikka.hidden.compat.PackageManagerApis;
@@ -57,12 +86,19 @@ import rikka.shizuku.nightdog.NightDog;
 import rikka.shizuku.server.api.IContentProviderUtils;
 import rikka.shizuku.server.util.Android17Compat;
 import rikka.shizuku.server.util.HandlerUtil;
+import rikka.shizuku.server.util.Logger;
 import rikka.shizuku.server.util.UserHandleCompat;
 
 public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuClientManager, ShizukuConfigManager> {
 
     private static final String TAG = "Shizuku";
     private static final long HEARTBEAT_INTERVAL_MS = 5_000L;
+    private static final int MAX_RECENT_LOGS = 200;
+    private static final Set<String> MANAGER_ONLY_PLUS_SETTINGS = new HashSet<>(Arrays.asList(
+            "shadow_hidden_packages",
+            "per_app_disabled_scopes",
+            "custom_su_path",
+            "shell_allowed_packages"));
 
     public static void main(String[] args) {
         try {
@@ -99,6 +135,10 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     private final ShizukuClientManager clientManager;
     private final ShizukuConfigManager configManager;
     private final TimedLeaseTracker timedLeaseTracker = new TimedLeaseTracker();
+    private final ConcurrentHashMap<String, Boolean> plusFeatures = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> plusSettings = new ConcurrentHashMap<>();
+    private final Deque<String> recentLogs = new ArrayDeque<>(MAX_RECENT_LOGS);
+    private volatile IAIAutomationBridge aiAutomationBridge;
     private volatile int managerAppId;
     private Runnable heartbeatRunnable;
 
@@ -106,6 +146,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         super();
 
         HandlerUtil.setMainHandler(mainHandler);
+        Logger.setEventDispatcher(this::dispatchErrorEventToManagers);
 
         LOGGER.i("starting server...");
 
@@ -238,14 +279,23 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     }
 
     private int checkCallingPermission() {
-        try {
-            return ActivityManagerApis.checkPermission(ServerConstants.PERMISSION,
-                    Binder.getCallingPid(),
-                    Binder.getCallingUid());
-        } catch (Throwable tr) {
-            LOGGER.w(tr, "checkCallingPermission");
-            return PackageManager.PERMISSION_DENIED;
+        int pid = Binder.getCallingPid();
+        int uid = Binder.getCallingUid();
+        for (String perm : new String[]{
+                ServerConstants.PERMISSION,
+                ServerConstants.PERMISSION_PLUS,
+                ServerConstants.PERMISSION_LEGACY_PLUS,
+                ServerConstants.PERMISSION_OMNI
+        }) {
+            try {
+                if (ActivityManagerApis.checkPermission(perm, pid, uid) == PackageManager.PERMISSION_GRANTED) {
+                    return PackageManager.PERMISSION_GRANTED;
+                }
+            } catch (Throwable tr) {
+                LOGGER.w(tr, "checkCallingPermission(%s)", perm);
+            }
         }
+        return PackageManager.PERMISSION_DENIED;
     }
 
     @Override
@@ -425,14 +475,23 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
             for (String packageName : PackageManagerApis.getPackagesForUidNoThrow(requestUid)) {
                 PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
-                if (pi == null || pi.requestedPermissions == null || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                if (pi == null || pi.requestedPermissions == null) {
                     continue;
                 }
 
-                if (allowed) {
-                    Android17Compat.grantRuntimePermission(packageName, PERMISSION, userId);
-                } else {
-                    Android17Compat.revokeRuntimePermission(packageName, PERMISSION, userId);
+                for (String perm : pi.requestedPermissions) {
+                    if (!ServerConstants.isApiPermission(perm)) {
+                        continue;
+                    }
+                    try {
+                        if (allowed) {
+                            Android17Compat.grantRuntimePermission(packageName, perm, userId);
+                        } else {
+                            Android17Compat.revokeRuntimePermission(packageName, perm, userId);
+                        }
+                    } catch (Throwable e) {
+                        LOGGER.w(e, "Failed to update runtime permission %s for %s", perm, packageName);
+                    }
                 }
             }
         }
@@ -452,16 +511,21 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             int userId = UserHandleCompat.getUserId(uid);
             for (String packageName : PackageManagerApis.getPackagesForUidNoThrow(uid)) {
                 PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
-                if (pi == null || pi.requestedPermissions == null || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                if (pi == null || pi.requestedPermissions == null) {
                     continue;
                 }
 
-                try {
-                    if (Android17Compat.checkPermission(PERMISSION, packageName, userId) == PackageManager.PERMISSION_GRANTED) {
-                        return ConfigManager.FLAG_ALLOWED;
+                for (String perm : pi.requestedPermissions) {
+                    if (!ServerConstants.isApiPermission(perm)) {
+                        continue;
                     }
-                } catch (Throwable e) {
-                    LOGGER.w("getFlagsForUid");
+                    try {
+                        if (Android17Compat.checkPermission(perm, packageName, userId) == PackageManager.PERMISSION_GRANTED) {
+                            return ConfigManager.FLAG_ALLOWED;
+                        }
+                    } catch (Throwable e) {
+                        LOGGER.w("getFlagsForUid");
+                    }
                 }
             }
         }
@@ -503,14 +567,23 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
             for (String packageName : PackageManagerApis.getPackagesForUidNoThrow(uid)) {
                 PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
-                if (pi == null || pi.requestedPermissions == null || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                if (pi == null || pi.requestedPermissions == null) {
                     continue;
                 }
 
-                if (allowed) {
-                    Android17Compat.grantRuntimePermission(packageName, PERMISSION, userId);
-                } else {
-                    Android17Compat.revokeRuntimePermission(packageName, PERMISSION, userId);
+                for (String perm : pi.requestedPermissions) {
+                    if (!ServerConstants.isApiPermission(perm)) {
+                        continue;
+                    }
+                    try {
+                        if (allowed) {
+                            Android17Compat.grantRuntimePermission(packageName, perm, userId);
+                        } else {
+                            Android17Compat.revokeRuntimePermission(packageName, perm, userId);
+                        }
+                    } catch (Throwable e) {
+                        LOGGER.w(e, "Failed to update runtime permission %s for %s", perm, packageName);
+                    }
                 }
             }
         }
@@ -548,9 +621,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 if (flags != 0) {
                     list.add(pi);
                 } else if (pi.applicationInfo.metaData != null
-                        && pi.applicationInfo.metaData.getBoolean("moe.shizuku.client.V3_SUPPORT", false)
-                        && pi.requestedPermissions != null
-                        && ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                        && (pi.applicationInfo.metaData.getBoolean("moe.shizuku.client.V3_SUPPORT", false)
+                            || pi.applicationInfo.metaData.getBoolean("af.shizuku.client.V3_SUPPORT", false))
+                        && ServerConstants.requestsAnyApiPermission(pi.requestedPermissions)) {
                     list.add(pi);
                 }
             }
@@ -571,6 +644,25 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             ParcelableListSlice<PackageInfo> result = getApplications(userId);
             reply.writeNoException();
             result.writeToParcel(reply, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
+            return true;
+        } else if (code == ServerConstants.BINDER_TRANSACTION_isCustomApiEnabled) {
+            data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            enforceCallingPermission("isCustomApiEnabled");
+            reply.writeNoException();
+            reply.writeInt(1);
+            return true;
+        } else if (code == ServerConstants.BINDER_TRANSACTION_getDhizukuBinder) {
+            data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            enforceCallingPermission("getDhizukuBinder");
+            IBinder dpm = ServiceManager.getService(Context.DEVICE_POLICY_SERVICE);
+            reply.writeNoException();
+            reply.writeStrongBinder(dpm);
+            return true;
+        } else if (code == ServerConstants.BINDER_TRANSACTION_getServerPatchVersion) {
+            data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            enforceCallingPermission("getServerPatchVersion");
+            reply.writeNoException();
+            reply.writeInt(ShizukuApiConstants.SERVER_PATCH_VERSION);
             return true;
         } else if (code == ServerConstants.BINDER_TRANSACTION_setNightDogEnabled) {
             if (!isManagerUid(Binder.getCallingUid())) {
@@ -618,7 +710,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 if (pi.applicationInfo != null && (pi.applicationInfo.flags & ApplicationInfo.FLAG_STOPPED) != 0)
                     continue;
 
-                if (ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                if (ServerConstants.requestsAnyApiPermission(pi.requestedPermissions)) {
                     sendBinderToUserApp(binder, pi.packageName, userId, false, 0);
                 }
             }
@@ -717,6 +809,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
             Bundle extra = new Bundle();
             extra.putParcelable("moe.shizuku.privileged.api.intent.extra.BINDER", new BinderContainer(binder));
+            extra.putParcelable("af.shizuku.plus.api.intent.extra.BINDER", new af.shizuku.api.BinderContainer(binder));
+            extra.putParcelable("rikka.shizuku.intent.extra.BINDER", new rikka.shizuku.BinderContainer(binder));
+            extra.putBinder("binder", binder);
 
             Bundle reply = IContentProviderUtils.callCompat(provider, null, name, "sendBinder", null, extra);
             if (reply != null) {
@@ -739,6 +834,272 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 }
             }
         }
+    }
+
+    @Override
+    public boolean checkPlusFeatureEnabled(String key) {
+        return key != null && Boolean.TRUE.equals(plusFeatures.get(key));
+    }
+
+    @Override
+    protected void onClientEvent(String packageName, String action) {
+        String safePkg = packageName != null ? packageName : "unknown";
+        String safeAction = action != null ? action : "";
+        String timestamp = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        String entry = "[" + timestamp + "] " + safePkg + ": " + safeAction;
+        synchronized (recentLogs) {
+            while (recentLogs.size() >= MAX_RECENT_LOGS) {
+                recentLogs.removeFirst();
+            }
+            recentLogs.addLast(entry);
+        }
+        if (clientManager == null) {
+            return;
+        }
+        for (ClientRecord record : clientManager.getClientRecords()) {
+            if (MANAGER_APPLICATION_ID.equals(record.packageName) && record.client != null) {
+                try {
+                    record.client.dispatchLog(safePkg, safePkg, safeAction);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private void dispatchErrorEventToManagers(int priority, String tag, String message, Throwable throwable) {
+        if (clientManager == null) {
+            return;
+        }
+        try {
+            JSONObject event = new JSONObject();
+            event.put("priority", priority);
+            event.put("tag", tag != null ? tag : TAG);
+            event.put("message", message != null ? message : "");
+            if (throwable != null) {
+                event.put("error", Log.getStackTraceString(throwable));
+            }
+            String json = event.toString();
+            for (ClientRecord record : clientManager.getClientRecords()) {
+                if (MANAGER_APPLICATION_ID.equals(record.packageName) && record.client != null) {
+                    try {
+                        record.client.dispatchSentryEvent(json);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public IRemoteProcess newProcess(String[] cmd, String[] env, String dir) {
+        enforceCallingPermission("newProcess");
+        if (checkPlusFeatureEnabled("binder_logging")) {
+            ClientRecord caller = clientManager.findClient(Binder.getCallingUid(), Binder.getCallingPid());
+            String pkg = caller != null ? caller.packageName : "uid:" + Binder.getCallingUid();
+            onClientEvent(pkg, "newProcess");
+        }
+        return newProcessInternal(cmd, env, dir);
+    }
+
+    @Override
+    public void updatePlusFeatureEnabled(String key, boolean enabled) {
+        enforceManagerPermission("updatePlusFeatureEnabled");
+        if (key == null) {
+            return;
+        }
+        plusFeatures.put(key, enabled);
+        LOGGER.i("Plus feature updated: %s -> %s", key, Boolean.toString(enabled));
+    }
+
+    @Override
+    public boolean isPlusFeatureEnabled(String key) {
+        enforceCallingPermission("isPlusFeatureEnabled");
+        return checkPlusFeatureEnabled(key);
+    }
+
+    @Override
+    public void setPlusSetting(String key, String value) {
+        enforceManagerPermission("setPlusSetting");
+        if (key == null) {
+            return;
+        }
+        if (value == null) {
+            plusSettings.remove(key);
+        } else {
+            plusSettings.put(key, value);
+        }
+    }
+
+    @Override
+    public String getPlusSetting(String key) {
+        enforceCallingPermission("getPlusSetting");
+        if (key == null) {
+            return null;
+        }
+        if (MANAGER_ONLY_PLUS_SETTINGS.contains(key)
+                && !checkCallerManagerPermission("getPlusSetting", Binder.getCallingUid(), Binder.getCallingPid())) {
+            return null;
+        }
+        return plusSettings.get(key);
+    }
+
+    @Override
+    public List<String> getRecentLogs() {
+        enforceCallingPermission("getRecentLogs");
+        List<String> all;
+        synchronized (recentLogs) {
+            all = new ArrayList<>(recentLogs);
+        }
+        int uid = Binder.getCallingUid();
+        if (checkCallerManagerPermission("getRecentLogs", uid, Binder.getCallingPid())) {
+            return all;
+        }
+        String mode = plusSettings.get("plus_log_access");
+        if ("off".equals(mode)) {
+            return new ArrayList<>();
+        }
+        List<String> own = "all".equals(mode) ? null : PackageManagerApis.getPackagesForUidNoThrow(uid);
+        List<String> filtered = new ArrayList<>();
+        for (String entry : all) {
+            int start = entry.indexOf("] ");
+            int end = start < 0 ? -1 : entry.indexOf(": ", start + 2);
+            if (end < 0) {
+                continue;
+            }
+            if (own != null && !own.contains(entry.substring(start + 2, end))) {
+                continue;
+            }
+            filtered.add(entry);
+        }
+        return filtered;
+    }
+
+    @Override
+    public void elevateApp(String packageName) {
+        enforceManagerPermission("elevateApp");
+        if (packageName == null || packageName.isEmpty()) {
+            return;
+        }
+        int userId = UserHandleCompat.getUserId(Binder.getCallingUid());
+        ApplicationInfo ai = Android17Compat.getApplicationInfo(packageName, 0, userId);
+        if (ai == null) {
+            LOGGER.w("elevateApp: package %s not found in user %d", packageName, userId);
+            return;
+        }
+        try {
+            updateFlagsForUid(ai.uid, ConfigManager.MASK_PERMISSION, ConfigManager.FLAG_ALLOWED);
+        } catch (RemoteException e) {
+            LOGGER.w(e, "elevateApp: failed for %s", packageName);
+        }
+    }
+
+    @Override
+    public void registerAIAutomationBridge(IAIAutomationBridge bridge) {
+        enforceManagerPermission("registerAIAutomationBridge");
+        this.aiAutomationBridge = bridge;
+    }
+
+    @Override
+    public IVirtualMachineManager getVirtualMachineManager() {
+        enforceCallingPermission("getVirtualMachineManager");
+        return null;
+    }
+
+    @Override
+    public IStorageProxy getStorageProxy() {
+        enforceCallingPermission("getStorageProxy");
+        return null;
+    }
+
+    @Override
+    public IAICorePlus getAICorePlus() {
+        enforceCallingPermission("getAICorePlus");
+        return null;
+    }
+
+    @Override
+    public IWindowManagerPlus getWindowManagerPlus() {
+        enforceCallingPermission("getWindowManagerPlus");
+        return null;
+    }
+
+    @Override
+    public IContinuityBridge getContinuityBridge() {
+        enforceCallingPermission("getContinuityBridge");
+        return null;
+    }
+
+    @Override
+    public IOverlayManagerPlus getOverlayManagerPlus() {
+        enforceCallingPermission("getOverlayManagerPlus");
+        return null;
+    }
+
+    @Override
+    public INetworkGovernorPlus getNetworkGovernorPlus() {
+        enforceCallingPermission("getNetworkGovernorPlus");
+        return null;
+    }
+
+    @Override
+    public IActivityManagerPlus getActivityManagerPlus() {
+        enforceCallingPermission("getActivityManagerPlus");
+        return null;
+    }
+
+    @Override
+    public IStatusBarGovernorPlus getStatusBarGovernorPlus() {
+        enforceCallingPermission("getStatusBarGovernorPlus");
+        return null;
+    }
+
+    @Override
+    public IPackageGovernorPlus getPackageGovernorPlus() {
+        enforceCallingPermission("getPackageGovernorPlus");
+        return null;
+    }
+
+    @Override
+    public IDisplayTunerPlus getDisplayTunerPlus() {
+        enforceCallingPermission("getDisplayTunerPlus");
+        return null;
+    }
+
+    @Override
+    public IAppInspector getAppInspector() {
+        enforceCallingPermission("getAppInspector");
+        return null;
+    }
+
+    @Override
+    public IPrivilegedDataSource getPrivilegedDataSource() {
+        enforceCallingPermission("getPrivilegedDataSource");
+        return null;
+    }
+
+    @Override
+    public IBackupRestorePlus getBackupRestorePlus() {
+        enforceCallingPermission("getBackupRestorePlus");
+        return null;
+    }
+
+    @Override
+    public IApkPatcher getApkPatcher() {
+        enforceCallingPermission("getApkPatcher");
+        return null;
+    }
+
+    @Override
+    public IDeviceControlPlus getDeviceControlPlus() {
+        enforceCallingPermission("getDeviceControlPlus");
+        return null;
+    }
+
+    @Override
+    public ITaskManagerPlus getTaskManagerPlus() {
+        enforceCallingPermission("getTaskManagerPlus");
+        return null;
     }
 
     @Override

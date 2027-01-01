@@ -1,5 +1,30 @@
 # Engineering Changelog
 
+## Unreleased (ShizukuPlus-API Transition)
+
+### ShizukuPlus-API Client & AIDL Surface (`api/`)
+- Selectively merged [`thejaustin/ShizukuPlus-API`](https://github.com/thejaustin/ShizukuPlus-API) (`13.2.0-plus`, commit `784e2935`) into the vendored `api/` tree (`api_version_name = 14.5.0-plus`, keeping `SERVER_VERSION = 14`).
+- Added `ShizukuPlusAPI.java` with backward-compatible `CommandResult.timedOut` and timeout/bounded-capture `executeShell(...)` overloads, `ITaskManagerPlus.aidl`, 24 `IShizukuService.aidl` Plus methods (`= 107..130`), and `IShizukuApplication.aidl` callbacks (`dispatchLog = 3`, `dispatchSentryEvent = 4`), plus descriptor comments on `IRemoteProcess.aidl` and `IShizukuApplication.aidl`.
+- Updated `Shizuku.java` (`volatile` state fields, `OnLogListener`/`OnSentryEventListener`, `isCustomApiEnabled()` tx `10002`, and `Dhizuku.getBinder()` tx `10003`), `ShizukuRemoteProcess.java` (constructor null check, non-throwing `destroy()`, `DeadObjectException` -> `false` in `alive()`), `SystemServiceHelper.java` (evict dead cached binders, skip caching nulls, log instead of `printStackTrace`), and `Sui.java`.
+- Preserved OmniShizuku security and reliability patches: `UserServiceManager` input validators (`validateClassName`, `validateProcessNameSuffix`, `validateTag`) and spawn retries, `Service.newProcess` argument checks, `ShizukuServiceConnection` `CopyOnWriteArraySet`, `RishTerminal` reply parcels and daemon watcher, and `attachApplication` code `18` (`TRANSACTION_attachApplication_v13`).
+
+### Dual Compatibility (`:provider`, `:server`, `:manager`)
+- Added `af.shizuku.api.BinderContainer` and `rikka.shizuku.BinderContainer`, removed `@RestrictTo` from `moe.shizuku.api.BinderContainer`, and added R8 keep rules for all three variants (plus `ShizukuPlusAPI` and `af.shizuku.server.**`) in `api/provider/consumer-rules.pro` and `manager/proguard-rules.pro`.
+- Declared dual `<uses-permission>` and `V3_SUPPORT` `<meta-data>` entries (`moe.shizuku.*` and `af.shizuku.plus.*`) in `api/provider/src/main/AndroidManifest.xml` without declaring a duplicate `<permission>` in `:manager`.
+- Added `ShizukuProvider.extractBinder(Bundle)`, dual `BINDER_RECEIVED` broadcasts, and raw `"binder"` extra support via `Bundle.putBinder`.
+- Updated `ShizukuManagerProvider.kt`, `AuthorizationManager.kt`, `BinderSender.kt`, `ShizukuConfigManager.java`, and `ShizukuService.java` for dual `moe.shizuku.*` / `af.shizuku.plus.*` (and `com.krishna.omnishizuku.permission.API_V23`) discovery, checks, grants, and binder delivery.
+
+### Server-Side Plus Wiring & Reliability (`:server`, `:server-shared`, `:rish`)
+- Relocated NightDog binder transaction codes from `10002`/`10003` to `10102`/`10103` in `ServerConstants.java` to eliminate collisions with `ShizukuPlus-API` (`isCustomApiEnabled = 10002`, `getDhizukuBinder = 10003`).
+- Implemented core Plus handlers in `ShizukuService.java`: tx `10002` (`isCustomApiEnabled`), tx `10003` (`getDhizukuBinder`), tx `10004` (`getServerPatchVersion`), `newProcess`, `updatePlusFeatureEnabled`/`isPlusFeatureEnabled`, `setPlusSetting`/`getPlusSetting` (enforcing manager-only privacy filters), UID-scoped `getRecentLogs`, `elevateApp`, `registerAIAutomationBridge`, `onClientEvent` -> `dispatchLog`, `Logger.EventDispatcher` -> `dispatchSentryEvent`, and permission-checked `null` stubs for the 17 `af.shizuku.server.I*Plus` sub-service getters.
+- Added `api project(':common')` to `api/server-shared/build.gradle` and merged `Android17Compat` calls, Android 12+ Cached Apps Freezer temp-whitelist and retry backoff (`ClientRecord`, `UserServiceRecord`, `UserServiceManager`), `CopyOnWriteArrayList` + Android 14 consent-race backoff (`ClientManager`), `packageUserServiceRecords` leak fix and `ArrayList` copy in `removeUserServicesForPackage`, `transactRemote` guards & lazy descriptor cache, `newProcessInternal` with `FailedProcess` stub and detached-process support, safe `code == 17` shifted-client `attachApplication` compat, and `Logger.EventDispatcher` (append mode).
+- Hardened `:rish`: POSIX signal exit codes (`128 + WTERMSIG(status)`) in `rikka_rish_RishHost.cpp`, `waitThread.join(2500)` in `RishHost.java`, `ConcurrentHashMap` / null `env` guard / `HOSTS.remove` in `getExitCode` (`RishService.java`), and stderr diagnostics in `Rish.java` / `RishTerminal.java`.
+- Added `ServerConstantsAndPlusCompatTest.java` verifying transaction-code separation and API permission helpers.
+
+### Internal Shell Migration & Attribution
+- Migrated `ShizukuShell.kt` (removing reflection on `Shizuku.newProcess`) and `ShizukuProcessUtils.kt` to `ShizukuPlusAPI.executeShell`.
+- Updated `NOTICE`, `api/README.md`, and `docs/engineering/` documentation, and wrote the updated submodule reference to `.gitmodules.shizukuplus` (leaving the attached `.gitmodules` file untouched).
+
 ## Unreleased (V3 Audit & Hardening — `feat/v3-audit-security-hardening`)
 
 ### Security & Privacy

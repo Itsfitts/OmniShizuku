@@ -21,7 +21,8 @@ NightDog is the built-in watchdog for the Nightzuku server process (`shizuku_ser
 
 NightDog is controlled via **Settings -> Lab Features -> NightDog Watchdog** across Phone, Wear OS, and Android TV:
 
-- `NightDogClient` communicates with `ShizukuService` over Binder IPC (`BINDER_TRANSACTION_setNightDogEnabled` / `BINDER_TRANSACTION_getNightDogEnabled`).
+- `NightDogClient` communicates with `ShizukuService` over Binder IPC (`BINDER_TRANSACTION_setNightDogEnabled = 10102` / `BINDER_TRANSACTION_getNightDogEnabled = 10103` in `ServerConstants.java`, relocated from `10002`/`10003` to avoid colliding with `ShizukuPlus-API`'s `isCustomApiEnabled` and `getDhizukuBinder` transactions).
+- Note: An older server process running before restarting with an updated manager build still listens on `10002`/`10003` until `shizuku_server` restarts.
 - On the server, `ShizukuConfigManager` flushes `nightdog_enabled` Changes immediately to `/data/user_de/0/com.android.shell/shizuku.json`.
 - If toggled in the manager while the server is offline, `NightDogClient` caches the preference locally and synchronizes it automatically as soon as the server binder is received.
 

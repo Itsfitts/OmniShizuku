@@ -29,8 +29,9 @@ import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
+import af.shizuku.common.compat.Android17Compat;
 import moe.shizuku.server.IShizukuServiceConnection;
-import rikka.hidden.compat.PackageManagerApis;
+import rikka.hidden.compat.DeviceIdleControllerApis;
 import rikka.shizuku.ShizukuApiConstants;
 import rikka.shizuku.server.util.AbiUtil;
 import rikka.shizuku.server.util.Logger;
@@ -49,7 +50,7 @@ public abstract class UserServiceManager {
 
     public PackageInfo ensureCallingPackageForUserService(String packageName, int appId, int userId) {
         @SuppressLint("UnsafeOptInUsageError")
-        PackageInfo packageInfo = PackageManagerApis.getPackageInfoNoThrow(packageName, 0x00002000 /*PackageManager.MATCH_UNINSTALLED_PACKAGES*/, userId);
+        PackageInfo packageInfo = Android17Compat.getPackageInfo(packageName, 0x00002000 /*PackageManager.MATCH_UNINSTALLED_PACKAGES*/, userId);
         if (packageInfo == null || packageInfo.applicationInfo == null) {
             throw new SecurityException("unable to find package " + packageName);
         }
@@ -96,8 +97,27 @@ public abstract class UserServiceManager {
         return 0;
     }
 
+    // Guards against Android's Cached Apps Freezer (12+) dropping the oneway callback.
+    private void whitelistBeforeCallback(String packageName, int userId) {
+        try {
+            DeviceIdleControllerApis.addPowerSaveTempWhitelistApp(packageName, 30 * 1000, userId,
+                    316/* PowerExemptionManager#REASON_SHELL */, "shell");
+        } catch (Throwable e) {
+            LOGGER.w(e, "Failed to add %s to power save temp whitelist before broadcastBinderReceived", packageName);
+        }
+    }
+
     private void removeUserServiceLocked(UserServiceRecord record) {
         if (userServiceRecords.values().remove(record)) {
+            if (record.packageName != null) {
+                List<UserServiceRecord> list = packageUserServiceRecords.get(record.packageName);
+                if (list != null) {
+                    list.remove(record);
+                    if (list.isEmpty()) {
+                        packageUserServiceRecords.remove(record.packageName);
+                    }
+                }
+            }
             record.destroy();
             onUserServiceRecordRemoved(record);
         }
@@ -139,6 +159,7 @@ public abstract class UserServiceManager {
                     record.callbacks.register(conn);
 
                     if (record.service != null && record.service.pingBinder()) {
+                        whitelistBeforeCallback(packageName, userId);
                         record.broadcastBinderReceived();
 
                         if (callingApiVersion >= 13) {
@@ -155,10 +176,11 @@ public abstract class UserServiceManager {
                     return 1;
                 }
             } else {
-                UserServiceRecord newRecord = createUserServiceRecordIfNeededLocked(record, key, versionCode, daemon, packageInfo);
+                UserServiceRecord newRecord = createUserServiceRecordIfNeededLocked(record, key, versionCode, daemon, packageInfo, userId);
                 newRecord.callbacks.register(conn);
 
                 if (newRecord.service != null && newRecord.service.pingBinder()) {
+                    whitelistBeforeCallback(packageName, userId);
                     newRecord.broadcastBinderReceived();
                 } else if (!newRecord.starting) {
                     newRecord.setStartingTimeout(DateUtils.SECOND_IN_MILLIS * 30);
@@ -178,7 +200,7 @@ public abstract class UserServiceManager {
     }
 
     private UserServiceRecord createUserServiceRecordIfNeededLocked(
-            UserServiceRecord record, String key, int versionCode, boolean daemon, PackageInfo packageInfo) {
+            UserServiceRecord record, String key, int versionCode, boolean daemon, PackageInfo packageInfo, int userId) {
 
         if (record != null) {
             if (record.versionCode != versionCode) {
@@ -198,7 +220,9 @@ public abstract class UserServiceManager {
             removeUserServiceLocked(record);
         }
 
-        record = new UserServiceRecord(versionCode, daemon) {
+        String packageName = packageInfo.packageName;
+
+        record = new UserServiceRecord(versionCode, daemon, packageName, userId) {
 
             @Override
             public void removeSelf() {
@@ -208,7 +232,6 @@ public abstract class UserServiceManager {
             }
         };
 
-        String packageName = packageInfo.packageName;
         List<UserServiceRecord> list = packageUserServiceRecords.get(packageName);
         if (list == null) {
             list = Collections.synchronizedList(new ArrayList<>());
@@ -333,7 +356,7 @@ public abstract class UserServiceManager {
     public void removeUserServicesForPackage(String packageName) {
         List<UserServiceRecord> list = packageUserServiceRecords.get(packageName);
         if (list != null) {
-            for (UserServiceRecord record : list) {
+            for (UserServiceRecord record : new ArrayList<>(list)) {
                 record.removeSelf();
                 LOGGER.i("Remove user service %s for package %s", record.token, packageName);
             }

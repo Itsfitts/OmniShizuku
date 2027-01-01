@@ -10,14 +10,14 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public abstract class RishService {
 
     private static final String TAG = "RishService";
 
-    private static final Map<Integer, RishHost> HOSTS = new HashMap<>();
+    private static final Map<Integer, RishHost> HOSTS = new ConcurrentHashMap<>();
 
     private static final boolean IS_ROOT = Os.getuid() == 0;
 
@@ -35,13 +35,15 @@ public abstract class RishService {
         // Under root, keep env unless RISH_PRESERVE_ENV=0 is set.
 
         boolean allowEnv = IS_ROOT;
-        for (String e : env) {
-            if ("RISH_PRESERVE_ENV=1".equals(e)) {
-                allowEnv = true;
-                break;
-            } else if ("RISH_PRESERVE_ENV=0".equals(e)) {
-                allowEnv = false;
-                break;
+        if (env != null) {
+            for (String e : env) {
+                if ("RISH_PRESERVE_ENV=1".equals(e)) {
+                    allowEnv = true;
+                    break;
+                } else if ("RISH_PRESERVE_ENV=0".equals(e)) {
+                    allowEnv = false;
+                    break;
+                }
             }
         }
         if (!allowEnv) {
@@ -70,7 +72,7 @@ public abstract class RishService {
     private int getExitCode() {
         int callingPid = Binder.getCallingPid();
 
-        RishHost host = HOSTS.get(callingPid);
+        RishHost host = HOSTS.remove(callingPid);
         if (host == null) {
             Log.d(TAG, "Not existing host created by " + callingPid);
             return -1;

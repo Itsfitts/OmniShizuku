@@ -34,10 +34,9 @@ class ShizukuManagerProvider : ShizukuProvider() {
             METHOD_SEND_BINDER -> {
                 try {
                     extras.classLoader = BinderContainer::class.java.classLoader
-                    val container = extras.getParcelable<BinderContainer>(EXTRA_BINDER_OMNISHIZUKU)
-                        ?: extras.getParcelable<BinderContainer>(EXTRA_BINDER)
-                        ?: extras.getParcelable<BinderContainer>(EXTRA_BINDER_SHEVERY)
-                    val newBinder = container?.binder
+                    val newBinder = extras.getParcelable<BinderContainer>(EXTRA_BINDER_OMNISHIZUKU)?.binder
+                        ?: extras.getParcelable<BinderContainer>(EXTRA_BINDER_SHEVERY)?.binder
+                        ?: ShizukuProvider.extractBinder(extras)
                     if (newBinder != null) {
                         // Accept if no living binder OR if this is a new replacement binder from a restarted server
                         val ping = Shizuku.pingBinder()
@@ -67,6 +66,7 @@ class ShizukuManagerProvider : ShizukuProvider() {
                 val token = extras.getString(USER_SERVICE_ARG_TOKEN) ?: return null
                 val binder = extras.getParcelable<BinderContainer>(EXTRA_BINDER)?.binder
                     ?: extras.getParcelable<BinderContainer>(EXTRA_BINDER_SHEVERY)?.binder
+                    ?: ShizukuProvider.extractBinder(extras)
                     ?: return null
 
                 // Fast path: attach immediately if Shizuku binder is already available
@@ -75,10 +75,16 @@ class ShizukuManagerProvider : ShizukuProvider() {
                         Shizuku.attachUserService(binder, bundleOf(
                             USER_SERVICE_ARG_TOKEN to token
                         ))
-                        val container = BinderContainer(Shizuku.getBinder())
+                        val serverBinder = Shizuku.getBinder()
+                        val container = BinderContainer(serverBinder)
                         Bundle().apply {
                             putParcelable(EXTRA_BINDER, container)
                             putParcelable(EXTRA_BINDER_SHEVERY, container)
+                            putParcelable(ShizukuProvider.EXTRA_BINDER_PLUS, af.shizuku.api.BinderContainer(serverBinder))
+                            putParcelable(ShizukuProvider.EXTRA_BINDER_RIKKA, rikka.shizuku.BinderContainer(serverBinder))
+                            if (serverBinder != null) {
+                                putBinder(ShizukuProvider.EXTRA_BINDER_RAW, serverBinder)
+                            }
                         }
                     } catch (e: Throwable) {
                         LOGGER.e(e, "attachUserService fast-path $token")
@@ -98,9 +104,15 @@ class ShizukuManagerProvider : ShizukuProvider() {
                             ))
                             val currentReply = reply
                             if (currentReply != null) {
-                                val container = BinderContainer(Shizuku.getBinder())
+                                val serverBinder = Shizuku.getBinder()
+                                val container = BinderContainer(serverBinder)
                                 currentReply.putParcelable(EXTRA_BINDER, container)
                                 currentReply.putParcelable(EXTRA_BINDER_SHEVERY, container)
+                                currentReply.putParcelable(ShizukuProvider.EXTRA_BINDER_PLUS, af.shizuku.api.BinderContainer(serverBinder))
+                                currentReply.putParcelable(ShizukuProvider.EXTRA_BINDER_RIKKA, rikka.shizuku.BinderContainer(serverBinder))
+                                if (serverBinder != null) {
+                                    currentReply.putBinder(ShizukuProvider.EXTRA_BINDER_RAW, serverBinder)
+                                }
                             }
                         } catch (e: Throwable) {
                             LOGGER.e(e, "attachUserService $token")

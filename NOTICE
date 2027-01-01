@@ -3,13 +3,17 @@ Third-party code and license notices
 OmniShizuku is licensed as a whole under the GNU General Public License v3.0
 (GPL-3.0); see LICENSE for the full license text.
 
-1. Upstream Shizuku
-   https://github.com/RikkaApps/Shizuku
+1. Upstream Shizuku & ShizukuPlus-API
+   - https://github.com/RikkaApps/Shizuku
+   - https://github.com/thejaustin/ShizukuPlus-API (MIT; commit 784e2935 / tag 13.2.0-plus)
    Original components under api/, common/, server/, shell/, starter/, and
    manager/ are originally licensed under the Apache License, Version 2.0
    (see licenses/Apache-2.0.txt), with api/ licensed under the MIT License
-   (Copyright (c) 2021 RikkaW; see licenses/Shizuku-API-MIT.txt). Combined
-   into OmniShizuku under the GNU General Public License v3.0.
+   (Copyright (c) 2021 RikkaW; see licenses/Shizuku-API-MIT.txt). Enhanced
+   ShizukuPlusAPI client wrappers, Plus AIDL interfaces, multi-BinderContainer
+   provider compatibility, and client/server-shared reliability fixes merged
+   into api/ are derived from thejaustin/ShizukuPlus-API under the MIT License.
+   Combined into OmniShizuku under the GNU General Public License v3.0.
 
 2. Shizuku Forks (thedjchi/Shizuku, Shizuku-Next, and Shevery)
    - https://github.com/thedjchi/Shizuku (Apache-2.0)
@@ -145,12 +149,16 @@ OmniShizuku is licensed as a whole under the GNU General Public License v3.0
     manager/src/main/java/moe/shizuku/manager/dns/PrivateDnsManager.kt are
     adapted from ADNS.
 
-16. ShizuPlus
+16. ShizuPlus & ShizukuPlus-API
     Copyright 2026 thejaustin
-    Licensed under Apache License 2.0 (see licenses/Apache-2.0.txt).
-    Package-name validation in
-    manager/src/main/java/moe/shizuku/manager/utils/PackageNameValidator.kt is
-    adapted from ShizuPlus InputValidationUtils.isValidPackageName.
+    - https://github.com/thejaustin/ShizukuPlus (Apache License 2.0; see licenses/Apache-2.0.txt)
+      Package-name validation in
+      manager/src/main/java/moe/shizuku/manager/utils/PackageNameValidator.kt is
+      adapted from ShizuPlus InputValidationUtils.isValidPackageName.
+    - https://github.com/thejaustin/ShizukuPlus-API (MIT License; see licenses/Shizuku-API-MIT.txt)
+      Selectively merged into the vendored api/ modules (ShizukuPlusAPI.java,
+      ITaskManagerPlus.aidl and IShizukuService/IShizukuApplication extensions,
+      multi-BinderContainer ShizukuProvider compatibility, and freezer/race fixes).
 
 17. Duck Detector
     Copyright (C) Eltavine

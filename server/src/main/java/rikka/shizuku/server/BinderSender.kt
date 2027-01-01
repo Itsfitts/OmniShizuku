@@ -188,7 +188,7 @@ object BinderSender {
                 }
             }
 
-            if (requestedPermissions.contains(PERMISSION)) {
+            if (ServerConstants.requestsAnyApiPermission(requestedPermissions)) {
                 ShizukuService.sendBinderToUserApp(service, packageName, userId, false, 1)
             }
         }

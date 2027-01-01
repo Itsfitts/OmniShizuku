@@ -154,16 +154,28 @@ public class ShizukuConfigManager extends ConfigManager {
                 if (pi == null
                         || pi.applicationInfo == null
                         || pi.requestedPermissions == null
-                        || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                        || !ServerConstants.requestsAnyApiPermission(pi.requestedPermissions)) {
                     continue;
                 }
 
                 int uid = pi.applicationInfo.uid;
-                boolean allowed;
-                try {
-                    allowed = Android17Compat.checkPermission(PERMISSION, uid) == PackageManager.PERMISSION_GRANTED;
-                } catch (Throwable e) {
-                    LOGGER.w("checkPermission");
+                boolean allowed = false;
+                boolean checkSucceeded = false;
+                for (String permission : pi.requestedPermissions) {
+                    if (!ServerConstants.isApiPermission(permission)) {
+                        continue;
+                    }
+                    try {
+                        checkSucceeded = true;
+                        if (Android17Compat.checkPermission(permission, uid) == PackageManager.PERMISSION_GRANTED) {
+                            allowed = true;
+                            break;
+                        }
+                    } catch (Throwable e) {
+                        LOGGER.w("checkPermission");
+                    }
+                }
+                if (!checkSucceeded) {
                     continue;
                 }
 

@@ -9,6 +9,16 @@ import java.util.logging.SimpleFormatter;
 
 public class Logger {
 
+    public interface EventDispatcher {
+        void dispatch(int priority, String tag, String message, Throwable throwable);
+    }
+
+    private static volatile EventDispatcher sEventDispatcher;
+
+    public static void setEventDispatcher(EventDispatcher dispatcher) {
+        sEventDispatcher = dispatcher;
+    }
+
     private final String tag;
     private final java.util.logging.Logger LOGGER;
 
@@ -21,11 +31,11 @@ public class Logger {
         this.tag = tag;
         this.LOGGER = java.util.logging.Logger.getLogger(tag);
         try {
-            FileHandler fh = new FileHandler(file);
+            FileHandler fh = new FileHandler(file, true);
             fh.setFormatter(new SimpleFormatter());
             LOGGER.addHandler(fh);
         } catch (IOException e) {
-            e.printStackTrace();
+            Log.e(tag, "Failed to initialize file logger", e);
         }
     }
 
@@ -114,24 +124,37 @@ public class Logger {
     public void e(String msg) {
         if (isLoggable(tag, Log.ERROR)) {
             println(Log.ERROR, msg);
+            dispatchEvent(Log.ERROR, msg, null);
         }
     }
 
     public void e(String fmt, Object... args) {
         if (isLoggable(tag, Log.ERROR)) {
-            println(Log.ERROR, String.format(Locale.ENGLISH, fmt, args));
+            String msg = String.format(Locale.ENGLISH, fmt, args);
+            println(Log.ERROR, msg);
+            dispatchEvent(Log.ERROR, msg, null);
         }
     }
 
     public void e(String msg, Throwable tr) {
         if (isLoggable(tag, Log.ERROR)) {
             println(Log.ERROR, msg + '\n' + Log.getStackTraceString(tr));
+            dispatchEvent(Log.ERROR, msg, tr);
         }
     }
 
     public void e(Throwable tr, String fmt, Object... args) {
         if (isLoggable(tag, Log.ERROR)) {
-            println(Log.ERROR, String.format(Locale.ENGLISH, fmt, args) + '\n' + Log.getStackTraceString(tr));
+            String msg = String.format(Locale.ENGLISH, fmt, args);
+            println(Log.ERROR, msg + '\n' + Log.getStackTraceString(tr));
+            dispatchEvent(Log.ERROR, msg, tr);
+        }
+    }
+
+    private void dispatchEvent(int priority, String msg, Throwable tr) {
+        EventDispatcher dispatcher = sEventDispatcher;
+        if (dispatcher != null && priority >= Log.ERROR) {
+            dispatcher.dispatch(priority, tag, msg, tr);
         }
     }
 

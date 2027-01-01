@@ -2,6 +2,7 @@ package rikka.sui;
 
 import android.os.IBinder;
 import android.os.Parcel;
+import android.util.Log;
 
 import rikka.shizuku.Shizuku;
 import rikka.shizuku.SystemServiceHelper;
@@ -29,7 +30,7 @@ public class Sui {
                 return received;
             }
         } catch (Throwable e) {
-            e.printStackTrace();
+            Log.e("Sui", "requestBinder failed", e);
         } finally {
             data.recycle();
             reply.recycle();

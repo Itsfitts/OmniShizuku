@@ -11,6 +11,7 @@
 
 ## P1 — Core Platform Reliability
 - [x] Add `DeviceCompatibilityHelper.kt` for OEM & Android version diagnostics + unit tests.
+- [x] Transition vendored `api/` to `thejaustin/ShizukuPlus-API` (`13.2.0-plus`, `784e2935`) with dual `moe.shizuku.*` / `af.shizuku.plus.*` compatibility, NightDog binder code relocation (`10102`/`10103`), cached-apps-freezer/consent-race hardening, and `ShizukuShell.kt`/`ShizukuProcessUtils.kt` migration to `ShizukuPlusAPI.executeShell`.
 - [ ] Wire `DeviceCompatibilityHelper` and `BackupRestoreUtil.inspectBackup()` into Compose Settings/Home diagnostics UI.
 - [ ] Add runtime instrumentation tests for `ModuleWebViewActivity` redirect/iframe isolation.
 
@@ -22,3 +23,4 @@
 ## P3 — Advanced Capabilities
 - [ ] Expand Tasker/MacroDroid integration tests and offline plugin repository verification.
 - [ ] Verify tablet/landscape adaptive layouts across all detail screens.
+- [ ] Incrementally implement server-side backends for the 17 stubbed `af.shizuku.server.I*Plus` sub-services in `:server`.

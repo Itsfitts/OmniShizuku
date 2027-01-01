@@ -82,6 +82,8 @@
 
 # Keep names for classes accessed via reflection (BinderContainer, Plugin contracts)
 -keepnames class moe.shizuku.api.BinderContainer
+-keepnames class af.shizuku.api.BinderContainer
+-keepnames class rikka.shizuku.BinderContainer
 -keepnames class moe.shizuku.manager.contract.** { *; }
 
 # Hidden API compat adapters - keep members for reflection
@@ -210,6 +212,9 @@
 # ------------------------------------------------------------------------------
 # Keep only public API classes, allow obfuscation of internals
 -keep,allowobfuscation class rikka.shizuku.Shizuku { *; }
+-keep,allowobfuscation class rikka.shizuku.ShizukuPlusAPI { *; }
+-keep,allowobfuscation class rikka.shizuku.ShizukuPlusAPI$* { *; }
+-keep,allowobfuscation class af.shizuku.server.** { *; }
 -keep,allowobfuscation class rikka.shizuku.ShizukuService { *; }
 -keep,allowobfuscation class rikka.shizuku.Permission { *; }
 -keep,allowobfuscation class rikka.shizuku.ShizukuManager { *; }
